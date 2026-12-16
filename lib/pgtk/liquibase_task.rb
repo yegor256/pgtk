@@ -31,7 +31,7 @@ class Pgtk::LiquibaseTask < Rake::TaskLib
     @name = args.shift || :liquibase
     @quiet = false
     @contexts = ''
-    @liquibase = '5.0.4'
+    @liquibase = '5.0.5'
     @postgresql = '42.7.15'
     desc('Deploy Liquibase changes to the running PostgreSQL server') unless ::Rake.application.last_description
     task(name, *args) do |_, task_args|

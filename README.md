@@ -79,7 +79,7 @@ Pgtk::LiquibaseTask.new liquibase: :pgsql do |t|
   # Overwriting default version of PostgreSQL server:
   t.postgresql = '42.7.15'
   # Overwriting default version of Liquibase:
-  t.liquibase = '5.0.4'
+  t.liquibase = '5.0.5'
 end
 ```
 
