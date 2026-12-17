@@ -173,6 +173,48 @@ class TestStash < Pgtk::Test
     )
   end
 
+  def test_lowercase_write_invalidates_uppercase_read
+    pool = Object.new
+    calls = []
+    pool.define_singleton_method(:exec) { |sql, *_args| (calls << sql) && [] }
+    stash = Pgtk::Stash.new(pool)
+    query = 'SELECT title FROM BOOK'
+    stash.exec(query)
+    stash.exec('UPDATE book SET title = $1', ['x'])
+    stash.exec(query)
+    assert_equal(
+      [query, 'UPDATE book SET title = $1', query],
+      calls,
+      'an unquoted table name must be folded to lower case, so the read reaches the pool again'
+    )
+  end
+
+  def test_uppercase_drop_invalidates_lowercase_read
+    pool = Object.new
+    calls = []
+    pool.define_singleton_method(:exec) { |sql, *_args| (calls << sql) && [] }
+    stash = Pgtk::Stash.new(pool)
+    query = 'select count(*) from book'
+    stash.exec(query)
+    stash.exec('DROP TABLE Author, BOOK')
+    stash.exec(query)
+    assert_equal(
+      [query, 'DROP TABLE Author, BOOK', query],
+      calls,
+      'every table of a mixed-case DROP must invalidate the cached read'
+    )
+  end
+
+  def test_volatile_matches_regardless_of_case
+    pool = Object.new
+    calls = []
+    pool.define_singleton_method(:exec) { |sql, *_args| (calls << sql) && [] }
+    stash = Pgtk::Stash.new(pool, volatile: ['Book'])
+    query = 'SELECT title FROM BOOK'
+    2.times { stash.exec(query) }
+    assert_equal([query, query], calls, 'a volatile table must never be cached, whatever the case')
+  end
+
   def test_caching
     fake_pool do |pool|
       stash = Pgtk::Stash.new(pool)
