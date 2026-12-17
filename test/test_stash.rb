@@ -329,7 +329,11 @@ class TestStash < Pgtk::Test
       'SELECT * FROM orders WHERE id = $1 FOR NO KEY UPDATE',
       'SELECT * FROM orders WHERE id = $1 FOR SHARE',
       'SELECT * FROM orders WHERE id = $1 FOR KEY SHARE',
-      'select * from orders where id = $1 for update'
+      'select * from orders where id = $1 for update',
+      'SELECT * FROM orders WHERE id = $1 FOR /* lock */ UPDATE',
+      'SELECT * FROM orders WHERE id = $1 FOR /* a */ NO /* b */ KEY /* c */ UPDATE',
+      'SELECT * FROM orders WHERE id = $1 FOR/* lock */SHARE',
+      'SELECT * FROM orders WHERE id = $1 FOR /* a */ KEY /* b */ SHARE'
     ].each do |query|
       pool = Object.new
       calls = []
@@ -350,6 +354,17 @@ class TestStash < Pgtk::Test
     stash.exec(query, ['for update'])
     stash.exec(query, ['for update'])
     assert_equal([query], calls, 'a lock keyword in a parameter value must not disable caching')
+  end
+
+  def test_caches_select_with_comment_in_literal
+    pool = Object.new
+    calls = []
+    pool.define_singleton_method(:exec) { |sql, *_args| (calls << sql) && [] }
+    stash = Pgtk::Stash.new(pool)
+    query = "SELECT * FROM book WHERE note = 'FOR /* x */ UPDATE'"
+    stash.exec(query)
+    stash.exec(query)
+    assert_equal([query], calls, 'a comment marker inside a string literal must not be treated as a comment')
   end
 
   def test_raise_no_tables_error

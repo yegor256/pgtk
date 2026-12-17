@@ -66,8 +66,14 @@ class Pgtk::Stash
     \bFOR\s+(?:KEY\s+)?SHARE\b
   /ix
 
+  COMMENTS_RE = %r{
+    ('(?:[^']|'')*'|"(?:[^"]|"")*"|\$([a-z_][a-z0-9_]*|)\$.*?\$\2\$) |
+    --.*\z |
+    /\*.*?\*/
+  }imx
+
   private_constant :MODS, :ALTS, :IDENT, :MODS_RE, :WITH_RE, :ALTS_RE, :READS_RE, :NONDETERMINISTIC
-  private_constant :DROP_RE, :SELECT_INTO_RE, :LOCKS_RE
+  private_constant :DROP_RE, :SELECT_INTO_RE, :LOCKS_RE, :COMMENTS_RE
 
   # Initialize a new Stash with query caching.
   #
@@ -273,7 +279,7 @@ class Pgtk::Stash
   end
 
   def uncacheable?(pure)
-    LOCKS_RE.match?(pure) ||
+    LOCKS_RE.match?(pure.gsub(COMMENTS_RE) { Regexp.last_match(1) || ' ' }) ||
       /(^|\s)pg_[a-z_]+\(/.match?(pure) ||
       (!@volatile.empty? && @volatile.intersect?(pure.scan(READS_RE).flatten))
   end
