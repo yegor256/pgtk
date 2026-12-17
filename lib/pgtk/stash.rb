@@ -7,6 +7,7 @@ require 'concurrent-ruby'
 require 'joined'
 require 'loog'
 require 'objspace'
+require 'strscan'
 require 'tago'
 require_relative '../pgtk'
 
@@ -161,7 +162,7 @@ class Pgtk::Stash
   def exec(query, params = [], result = 0, &)
     pure = (query.is_a?(Array) ? query.join(' ') : query).gsub(/\s+/, ' ').strip
     if MODS_RE.match?(pure) || SELECT_INTO_RE.match?(pure) || (WITH_RE.match?(pure) && ALTS_RE.match?(pure))
-      modify(pure, params, result, &)
+      modify(pure, params, result, targets(uncommented(pure)), &)
     elsif block_given? || uncacheable?(pure)
       @pool.exec(pure, params, result, &)
     else
@@ -276,6 +277,42 @@ class Pgtk::Stash
     /(^|\s)pg_[a-z_]+\(/.match?(pure) || (!@volatile.empty? && @volatile.intersect?(pure.scan(READS_RE).flatten))
   end
 
+  # Replace SQL comments with spaces, since PostgreSQL treats them as
+  # whitespace; string literals and quoted identifiers are kept intact.
+  # Line breaks are already collapsed here, so a line comment runs to the end,
+  # exactly as in the statement that is sent to the pool.
+  def uncommented(sql)
+    out = +''
+    scanner = StringScanner.new(sql)
+    until scanner.eos?
+      if scanner.scan(/'(?:[^']|'')*'|"(?:[^"]|"")*"/)
+        out << scanner.matched
+      elsif scanner.scan(/--[^\n]*/)
+        out << ' '
+      elsif scanner.scan(%r{/\*})
+        skip(scanner)
+        out << ' '
+      else
+        out << scanner.scan(%r{[^'"/-]+|.}m)
+      end
+    end
+    out.gsub(/\s+/, ' ').strip
+  end
+
+  # Skip the rest of a block comment, which PostgreSQL allows to be nested.
+  def skip(scanner)
+    depth = 1
+    until depth.zero? || scanner.eos?
+      if scanner.scan(%r{/\*})
+        depth += 1
+      elsif scanner.scan(%r{\*/})
+        depth -= 1
+      else
+        scanner.getch
+      end
+    end
+  end
+
   # Derive the names of all tables a modifying statement touches.
   def targets(pure)
     tables = pure.scan(ALTS_RE).flatten + pure.scan(SELECT_INTO_RE).flatten
@@ -286,8 +323,7 @@ class Pgtk::Stash
     tables.uniq
   end
 
-  def modify(pure, params, result, &)
-    tables = targets(pure)
+  def modify(pure, params, result, tables, &)
     affected = (tables + tables.flat_map { |t| @cascades&.fetch(t, []) || [] }).uniq
     affected.each { |t| @stash[:table_inflight][t].increment }
     begin
