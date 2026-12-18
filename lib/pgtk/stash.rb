@@ -38,8 +38,8 @@ class Pgtk::Stash
     INSERT DELETE UPDATE LOCK VACUUM TRANSACTION COMMIT ROLLBACK
     REINDEX TRUNCATE CREATE ALTER DROP SET START CALL REFRESH MERGE
   ].freeze
-  MODS_RE = Regexp.new("\\A(#{MODS.join('|')})(\\s|$)")
-  WITH_RE = /\AWITH(\s|$)/
+  MODS_RE = Regexp.new("\\A(#{MODS.join('|')})(\\s|$)", Regexp::IGNORECASE)
+  WITH_RE = /\AWITH(\s|$)/i
 
   IDENT = '[a-z_][a-z0-9_]*'
 
@@ -47,13 +47,13 @@ class Pgtk::Stash
     'UPDATE', 'INSERT INTO', 'DELETE FROM', 'TRUNCATE', 'ALTER TABLE',
     'DROP TABLE', 'MERGE INTO', 'REFRESH MATERIALIZED VIEW'
   ].freeze
-  ALTS_RE = Regexp.new("(?<=^|\\s)(?:#{ALTS.join('|')})\\s(#{IDENT})(?=[^a-z0-9_]|$)")
+  ALTS_RE = Regexp.new("(?<=^|\\s)(?:#{ALTS.join('|')})\\s(#{IDENT})(?=[^a-z0-9_]|$)", Regexp::IGNORECASE)
   DROP_RE = /
     (?:^|\s)DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:#{IDENT}\s*,\s*)*#{IDENT})(?=\s*(?:CASCADE|RESTRICT|;|$))
   /ix
   SELECT_INTO_RE = Regexp.new("\\bINTO\\s+(?:TEMP(?:ORARY)?\\s+)?(#{IDENT})(?=[^a-z0-9_]|$)", Regexp::IGNORECASE)
 
-  READS_RE = Regexp.new("(?<=^|\\s)(?:FROM|JOIN)\\s(?:ONLY\\s+)?(#{IDENT})(?=\\s|;|$)")
+  READS_RE = Regexp.new("(?<=^|\\s)(?:FROM|JOIN)\\s(?:ONLY\\s+)?(#{IDENT})(?=\\s|;|$)", Regexp::IGNORECASE)
 
   NONDETERMINISTIC = /
     \b(?:NOW|CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME|
@@ -106,7 +106,7 @@ class Pgtk::Stash
     end
     @loog = loog
     @entrance = entrance
-    @volatile = Array(volatile).map(&:to_s).freeze
+    @volatile = Array(volatile).map { |t| t.to_s.downcase }.freeze
     @cache = cache
     @refill = refill
     @delay = delay
@@ -267,14 +267,24 @@ class Pgtk::Stash
     items
   end
 
+  # Unquoted identifiers are case-insensitive in PostgreSQL, so table
+  # names are folded to lower case before being used as cache keys.
+  def names(text, regex)
+    found = text.scan(regex)
+    found.flatten!
+    found.map!(&:downcase)
+    found.uniq!
+    found
+  end
+
   def uncacheable?(pure)
-    /(^|\s)pg_[a-z_]+\(/.match?(pure) || (!@volatile.empty? && @volatile.intersect?(pure.scan(READS_RE).flatten))
+    /(^|\s)pg_[a-z_]+\(/.match?(pure) || (!@volatile.empty? && @volatile.intersect?(names(pure, READS_RE)))
   end
 
   def modify(pure, params, result, &)
-    tables = pure.scan(ALTS_RE).flatten + pure.scan(SELECT_INTO_RE).flatten
+    tables = names(pure, ALTS_RE) + names(pure, SELECT_INTO_RE)
     dropped = pure.match(DROP_RE)
-    tables.concat(dropped[1].scan(/[a-z_][a-z0-9_]*/o)) if dropped
+    tables.concat(names(dropped[1], /#{IDENT}/io)) if dropped
     tables.uniq!
     affected = (tables + tables.flat_map { |t| @cascades&.fetch(t, []) || [] }).uniq
     affected.each { |t| @stash[:table_inflight][t].increment }
@@ -304,8 +314,7 @@ class Pgtk::Stash
     key = immutable(params)
     ret = @stash.dig(:queries, pure, key, :ret)
     if ret.nil? || @stash.dig(:queries, pure, key, :stale)
-      tables = pure.scan(READS_RE).flatten
-      tables.uniq!
+      tables = names(pure, READS_RE)
       marks = tables.to_h { |t| [t, @stash[:table_mod][t]] }
       ret = @pool.exec(pure, params, result)
       cache(pure, key, result, ret, tables, marks) unless pure.match?(NONDETERMINISTIC)
@@ -502,8 +511,7 @@ class Pgtk::Stash
   end
 
   def replenish(query)
-    tables = query.scan(READS_RE).flatten
-    tables.uniq!
+    tables = names(query, READS_RE)
     pinned = nil
     snapshot =
       @entrance.with_read_lock do
