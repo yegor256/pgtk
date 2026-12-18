@@ -307,6 +307,63 @@ class TestStash < Pgtk::Test
     assert_equal([query, 'DROP TABLE first_table, second_table', query], calls)
   end
 
+  def test_invalidates_all_tables_in_multi_truncate
+    pool = Object.new
+    calls = []
+    pool.define_singleton_method(:exec) do |sql, *_args|
+      calls << sql
+      []
+    end
+    stash = Pgtk::Stash.new(pool)
+    query = 'SELECT count(*) FROM second_table'
+    stash.exec(query)
+    stash.exec('TRUNCATE first_table, second_table')
+    stash.exec(query)
+    assert_equal([query, 'TRUNCATE first_table, second_table', query], calls)
+  end
+
+  def test_truncate_with_trailing_comment_invalidates
+    pool = Object.new
+    calls = []
+    pool.define_singleton_method(:exec) { |sql, *_args| (calls << sql) && [] }
+    stash = Pgtk::Stash.new(pool)
+    query = 'SELECT count(*) FROM book'
+    stash.exec(query)
+    stash.exec('TRUNCATE book /* clear rows */')
+    stash.exec(query)
+    assert_equal([query, 'TRUNCATE book /* clear rows */', query], calls, 'a trailing comment must not hide the table')
+  end
+
+  def test_commented_multi_truncate_invalidates_all
+    pool = Object.new
+    calls = []
+    pool.define_singleton_method(:exec) { |sql, *_args| (calls << sql) && [] }
+    stash = Pgtk::Stash.new(pool)
+    query = 'SELECT count(*) FROM second_table'
+    [
+      'TRUNCATE first_table, second_table /* clear rows */',
+      'TRUNCATE first_table, second_table -- clear rows',
+      'TRUNCATE /* outer /* nested */ still */ first_table, second_table -- done'
+    ].each do |truncate|
+      stash.exec(query)
+      stash.exec(truncate)
+      stash.exec(query)
+      assert_equal([truncate, query], calls.last(2), "#{truncate.inspect} must invalidate every listed table")
+    end
+  end
+
+  def test_comment_markers_in_literals_are_kept
+    pool = Object.new
+    calls = []
+    pool.define_singleton_method(:exec) { |sql, *_args| (calls << sql) && [] }
+    stash = Pgtk::Stash.new(pool)
+    query = 'SELECT count(*) FROM book'
+    stash.exec(query)
+    stash.exec("UPDATE book SET title = '/* not a comment' WHERE id = 1")
+    stash.exec(query)
+    assert_equal(2, calls.count(query), 'a comment marker inside a string literal must not swallow the table')
+  end
+
   def test_invalidates_table_created_by_select_into
     pool = Object.new
     calls = []
