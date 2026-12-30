@@ -284,6 +284,47 @@ class TestStash < Pgtk::Test
     end
   end
 
+  def test_keeps_whitespace_inside_literals
+    fake_pool do |pool|
+      stash = Pgtk::Stash.new(pool)
+      stash.exec("INSERT INTO book (title) VALUES ('a  b')")
+      assert_equal(['a  b'], pool.exec('SELECT title FROM book').map { |row| row['title'] })
+      assert_equal(
+        [['a  b'], ['a b']],
+        ["'a  b'", "'a b'"].map do |literal|
+          stash.exec("SELECT #{literal} AS value\n  FROM book LIMIT 1").map { |row| row['value'] }
+        end,
+        'each literal must reach PostgreSQL as written and get its own cache entry'
+      )
+    end
+  end
+
+  def test_keeps_whitespace_inside_any_kind_of_literal
+    fake_pool do |pool|
+      stash = Pgtk::Stash.new(pool)
+      [
+        'INSERT INTO book (title) VALUES ($$a  b$$)',
+        "INSERT INTO book (title) VALUES ($$it's$$ || 'c  d')",
+        "INSERT INTO book (title) VALUES (E'it\\'s' || 'e  f')"
+      ].each { |query| stash.exec(query) }
+      assert_equal(
+        ['a  b', "it'sc  d", "it'se  f"],
+        pool.exec('SELECT title FROM book ORDER BY id').map { |row| row['title'] },
+        'every literal must reach PostgreSQL as written, whatever quoting comes before it'
+      )
+    end
+  end
+
+  def test_tracks_table_past_unbalanced_quote
+    fake_pool do |pool|
+      stash = Pgtk::Stash.new(pool)
+      query = "SELECT $$it's$$ AS v, COUNT(*) AS c FROM\n  book WHERE title <> 'x'"
+      assert_equal('0', stash.exec(query)[0]['c'])
+      stash.exec("INSERT INTO\n  book (title) VALUES ('y')")
+      assert_equal('1', stash.exec(query)[0]['c'], 'the write must reach the cached read of the same table')
+    end
+  end
+
   def test_query_with_semicolon
     fake_pool do |pool|
       stash = Pgtk::Stash.new(pool)
@@ -600,6 +641,15 @@ class TestStash < Pgtk::Test
       stash.exec('INSERT INTO book (title) VALUES ($1)', ['Test'])
       stash.exec('SELECT  title  FROM    book  WHERE id = $1', [1])
       assert_includes(stash.dump, 'queries in cache')
+    end
+  end
+
+  def test_dumps_multiline_query_on_one_line
+    fake_pool do |pool|
+      stash = Pgtk::Stash.new(pool)
+      stash.start!
+      stash.exec("SELECT title\n  FROM book\n  WHERE id = $1", [1])
+      assert_includes(stash.dump, ': SELECT title FROM book WHERE id = $1')
     end
   end
 
