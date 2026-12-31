@@ -205,6 +205,27 @@ class TestStash < Pgtk::Test
     end
   end
 
+  def test_paren_adjacent_cte_write_is_not_cached
+    calls = 0
+    pool = Object.new
+    pool.define_singleton_method(:exec) do |*, &|
+      calls += 1
+      []
+    end
+    stash = Pgtk::Stash.new(pool)
+    read = 'SELECT * FROM target'
+    stash.exec(read)
+    stash.exec(read)
+    assert_equal(1, calls, 'SELECT must be cached before the CTE write')
+    write = 'WITH doomed AS (SELECT id FROM src)DELETE FROM target WHERE id = 1'
+    stash.exec(write)
+    assert_equal(2, calls, 'the paren-adjacent CTE write must execute on its first run')
+    stash.exec(read)
+    assert_equal(3, calls, 'the paren-adjacent CTE write must invalidate cached reads of the target table')
+    stash.exec(write)
+    assert_equal(4, calls, 'the paren-adjacent CTE write must not be served from the read cache on repeat')
+  end
+
   def test_invalidates_cache_for_underscored_table
     fake_pool do |pool|
       pool.exec('CREATE TABLE user_settings (id INTEGER PRIMARY KEY, value TEXT NOT NULL)')
