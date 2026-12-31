@@ -437,6 +437,29 @@ class TestPool < Pgtk::Test
     end
   end
 
+  def test_retries_partial_start
+    fake_config do |f|
+      real = Pgtk::Wire::Yaml.new(f)
+      calls = 0
+      connections = []
+      flaky = Object.new
+      flaky.define_singleton_method(:connection) do
+        calls += 1
+        raise(PG::ConnectionBad, 'simulated connection failure') if calls == 2
+        real.connection.tap { |conn| connections << conn }
+      end
+      pool = Pgtk::Pool.new(flaky, max: 2, log: Loog::NULL)
+      assert_raises(PG::ConnectionBad) { pool.start! }
+      pool.start!
+      pool.start!
+      assert_equal(3, calls)
+      assert_equal('42', pool.exec('SELECT 42 AS n')[0]['n'])
+      assert_includes(pool.dump, '2 connections')
+    ensure
+      connections&.each { |conn| conn.close unless conn.finished? }
+    end
+  end
+
   def test_start_fails_on_broken_pool
     fake_config do |f|
       real = Pgtk::Wire::Yaml.new(f)
