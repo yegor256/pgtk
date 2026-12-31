@@ -93,6 +93,14 @@ class TestLiquicheckTask < Pgtk::Test
     end
   end
 
+  def test_with_unbalanced_regexp_in_id
+    reject('[')
+  end
+
+  def test_with_alternation_in_id
+    reject('002|999')
+  end
+
   def test_with_broken_xml
     Dir.mktmpdir do |dir|
       File.write(File.join(dir, '001-some-migration.xml'), <<~XML)
@@ -115,6 +123,17 @@ class TestLiquicheckTask < Pgtk::Test
   end
 
   private
+
+  def reject(id)
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, 'Rakefile'), rakefile)
+      name = '002-some-migration.xml'
+      populate(dir, { name => { logical_file_path: name, id:, author: 'user' } })
+      out, e = qbash("cd #{Shellwords.escape(dir)} && bundle exec rake liquicheck", accept: nil, both: true)
+      assert_equal(1, e)
+      assert_includes(out, "ID #{id.inspect} is not the beginning of a logicalFilePath #{name.inspect}")
+    end
+  end
 
   def populate(dir, specs)
     specs.each do |name, opts|
