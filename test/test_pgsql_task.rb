@@ -23,10 +23,17 @@ class TestPgsqlTask < Pgtk::Test
         t.dbname = 'test'
         t.yaml = File.join(dir, 'cfg.yml')
         t.quiet = true
-        t.config = { log_min_error_statement: 'ERROR' }
+        t.config = { log_min_error_statement: 'ERROR', log_line_prefix: 'test with spaces' }
       end
       Rake::Task['p2'].invoke
       assert(YAML.load_file(File.join(dir, 'cfg.yml'))['pgsql']['url'].start_with?('jdbc:postgresql://localhost'))
+      home = File.join(dir, 'pgsql')
+      if File.exist?(File.join(home, 'pid'))
+        assert_equal(
+          File.readlines(File.join(home, 'postmaster.pid')).first.strip,
+          File.read(File.join(home, 'pid')).strip
+        )
+      end
     end
   end
 
