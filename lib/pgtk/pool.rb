@@ -117,7 +117,7 @@ class Pgtk::Pool
   def start!
     @lock.synchronize do
       return if @started
-      @max.times do
+      (@max - @pool.size).times do
         @pool.push(@wire.connection)
       end
       (2 * @max).times do
