@@ -61,8 +61,17 @@ class Pgtk::Stash
     CLOCK_TIMESTAMP|NEXTVAL|CURRVAL|SETVAL)(?:\s*\(|(?=[^a-z0-9_]|$))
   /ix
 
+  TOKENS = %r{
+    (?<![A-Za-z0-9_])[Ee]'(?:[^'\\]|\\.|'')*'
+    |'(?:[^']|'')*'
+    |"(?:[^"]|"")*"
+    |(?<![A-Za-z0-9_$])(?<tag>\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$).*?\k<tag>
+    |--[^\r\n]*
+    |(?<note>/\*(?:[^*/]|\*(?!/)|/(?!\*)|\g<note>)*\*/)
+  }mx
+
   private_constant :MODS, :ALTS, :IDENT, :MODS_RE, :WITH_RE, :ALTS_RE, :READS_RE, :NONDETERMINISTIC
-  private_constant :DROP_RE, :SELECT_INTO_RE
+  private_constant :DROP_RE, :SELECT_INTO_RE, :TOKENS
 
   # Initialize a new Stash with query caching.
   #
@@ -189,13 +198,14 @@ class Pgtk::Stash
 
   private
 
-  # The query with every run of whitespace collapsed into one space, which
-  # only the regular expressions that find its tables and its kind look at.
-  # PostgreSQL always gets the query as written, since the contents of its
-  # literals are data, and a quote may open a literal, a dollar-quoted body,
-  # an E'' string or a comment, which this collapse can't tell apart.
+  # The query with its comments turned into spaces and every run of whitespace
+  # collapsed into one space, which only the regular expressions that find its
+  # tables and its kind look at. PostgreSQL always gets the query as written,
+  # since the contents of its literals are data. Literals, quoted identifiers
+  # and dollar-quoted bodies are skipped as a whole, so that a comment marker
+  # inside them stays, and a quote inside a comment doesn't open a literal.
   def shape(sql)
-    sql.gsub(/\s+/, ' ')
+    sql.gsub(TOKENS) { |t| t.start_with?('--', '/*') ? ' ' : t }.gsub(/\s+/, ' ').strip
   end
 
   def queries

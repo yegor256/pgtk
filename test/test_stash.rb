@@ -325,6 +325,45 @@ class TestStash < Pgtk::Test
     end
   end
 
+  def test_refreshes_after_update_with_line_comment
+    fake_pool do |pool|
+      stash = Pgtk::Stash.new(pool)
+      stash.exec("INSERT INTO book (title) VALUES ('old')")
+      assert_equal(['old'], stash.exec('SELECT title FROM book').map { |row| row['title'] })
+      stash.exec("UPDATE -- change title\nbook SET title = 'new'")
+      assert_equal(
+        ['new'], stash.exec('SELECT title FROM book').map { |row| row['title'] },
+        'the commented update must reach the cached read of its table'
+      )
+    end
+  end
+
+  def test_refreshes_after_update_with_block_comment
+    fake_pool do |pool|
+      stash = Pgtk::Stash.new(pool)
+      stash.exec("INSERT INTO book (title) VALUES ('old')")
+      assert_equal(['old'], stash.exec('SELECT title FROM book').map { |row| row['title'] })
+      stash.exec("UPDATE /* change\n title */book SET title = '--new'")
+      assert_equal(
+        ['--new'], stash.exec('SELECT title FROM book').map { |row| row['title'] },
+        'the commented update must reach the cached read of its table'
+      )
+    end
+  end
+
+  def test_keeps_comment_markers_inside_literals
+    fake_pool do |pool|
+      stash = Pgtk::Stash.new(pool)
+      stash.exec("INSERT INTO book (title) VALUES ('old')")
+      assert_equal(['old'], stash.exec('SELECT title FROM book').map { |row| row['title'] })
+      stash.exec("UPDATE\r  -- it's a comment\r  book SET title = '/* new' WHERE title <> $$*/$$")
+      assert_equal(
+        ['/* new'], stash.exec('SELECT title FROM book').map { |row| row['title'] },
+        'a quote in a comment or a comment marker in a literal must not hide the table'
+      )
+    end
+  end
+
   def test_query_with_semicolon
     fake_pool do |pool|
       stash = Pgtk::Stash.new(pool)
