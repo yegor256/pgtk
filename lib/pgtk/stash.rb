@@ -61,8 +61,17 @@ class Pgtk::Stash
     CLOCK_TIMESTAMP|NEXTVAL|CURRVAL|SETVAL)(?:\s*\(|(?=[^a-z0-9_]|$))
   /ix
 
+  TOKENS = %r{
+    (?<![A-Za-z0-9_])[Ee]'(?:[^'\\]|\\.|'')*'
+    |'(?:[^']|'')*'
+    |"(?:[^"]|"")*"
+    |(?<![A-Za-z0-9_$])(?<tag>\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$).*?\k<tag>
+    |--[^\r\n]*
+    |(?<note>/\*(?:[^*/]|\*(?!/)|/(?!\*)|\g<note>)*\*/)
+  }mx
+
   private_constant :MODS, :ALTS, :IDENT, :MODS_RE, :WITH_RE, :ALTS_RE, :READS_RE, :NONDETERMINISTIC
-  private_constant :DROP_RE, :SELECT_INTO_RE
+  private_constant :DROP_RE, :SELECT_INTO_RE, :TOKENS
 
   # Initialize a new Stash with query caching.
   #
@@ -154,10 +163,11 @@ class Pgtk::Stash
   # @param [Integer] result Result format code
   # @return [PG::Result] Query result object
   def exec(query, params = [], result = 0, &)
-    pure = (query.is_a?(Array) ? query.join(' ') : query).gsub(/\s+/, ' ').strip
-    if MODS_RE.match?(pure) || SELECT_INTO_RE.match?(pure) || (WITH_RE.match?(pure) && ALTS_RE.match?(pure))
-      modify(pure, params, result, &)
-    elsif block_given? || uncacheable?(pure)
+    pure = (query.is_a?(Array) ? query.join(' ') : query).strip
+    form = shape(pure)
+    if MODS_RE.match?(form) || SELECT_INTO_RE.match?(form) || (WITH_RE.match?(form) && ALTS_RE.match?(form))
+      modify(pure, form, params, result, &)
+    elsif block_given? || uncacheable?(form)
       @pool.exec(pure, params, result, &)
     else
       select(pure, params, result)
@@ -188,10 +198,20 @@ class Pgtk::Stash
 
   private
 
+  # The query with its comments turned into spaces and every run of whitespace
+  # collapsed into one space, which only the regular expressions that find its
+  # tables and its kind look at. PostgreSQL always gets the query as written,
+  # since the contents of its literals are data. Literals, quoted identifiers
+  # and dollar-quoted bodies are skipped as a whole, so that a comment marker
+  # inside them stays, and a quote inside a comment doesn't open a literal.
+  def shape(sql)
+    sql.gsub(TOKENS) { |t| t.start_with?('--', '/*') ? ' ' : t }.gsub(/\s+/, ' ').strip
+  end
+
   def queries
     @stash[:queries].map do |q, kk|
       {
-        q: q.dup,
+        q: shape(q),
         c: kk.values.count,
         p: kk.values.sum { |vv| vv[:popularity]&.value || 0 },
         s: kk.values.count { |vv| vv[:stale] },
@@ -271,9 +291,9 @@ class Pgtk::Stash
     /(^|\s)pg_[a-z_]+\(/.match?(pure) || (!@volatile.empty? && @volatile.intersect?(pure.scan(READS_RE).flatten))
   end
 
-  def modify(pure, params, result, &)
-    tables = pure.scan(ALTS_RE).flatten + pure.scan(SELECT_INTO_RE).flatten
-    dropped = pure.match(DROP_RE)
+  def modify(pure, form, params, result, &)
+    tables = form.scan(ALTS_RE).flatten + form.scan(SELECT_INTO_RE).flatten
+    dropped = form.match(DROP_RE)
     tables.concat(dropped[1].scan(/[a-z_][a-z0-9_]*/o)) if dropped
     tables.uniq!
     affected = (tables + tables.flat_map { |t| @cascades&.fetch(t, []) || [] }).uniq
@@ -304,11 +324,12 @@ class Pgtk::Stash
     key = immutable(params)
     ret = @stash.dig(:queries, pure, key, :ret)
     if ret.nil? || @stash.dig(:queries, pure, key, :stale)
-      tables = pure.scan(READS_RE).flatten
+      form = shape(pure)
+      tables = form.scan(READS_RE).flatten
       tables.uniq!
       marks = tables.to_h { |t| [t, @stash[:table_mod][t]] }
       ret = @pool.exec(pure, params, result)
-      cache(pure, key, result, ret, tables, marks) unless pure.match?(NONDETERMINISTIC)
+      cache(pure, key, result, ret, tables, marks) unless form.match?(NONDETERMINISTIC)
     end
     bump(pure, key) if @stash.dig(:queries, pure, key)
     ret
@@ -502,7 +523,7 @@ class Pgtk::Stash
   end
 
   def replenish(query)
-    tables = query.scan(READS_RE).flatten
+    tables = shape(query).scan(READS_RE).flatten
     tables.uniq!
     pinned = nil
     snapshot =
